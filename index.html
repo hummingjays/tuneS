@@ -2770,28 +2770,63 @@
           tr.artistId = alb.artistId;
 
           const stemKey = decodedUrl.replace(/\.(flac|wav)$/i, '').toLowerCase() || normalizeSearchText(tr.title);
-          if (!dedupMap.has(stemKey)) {
+          const titleKey = `t:${normalizeSearchText(tr.title)}`;
+          const existingKey = dedupMap.has(stemKey) ? stemKey : (dedupMap.has(titleKey) ? titleKey : null);
+          if (!existingKey) {
             dedupMap.set(stemKey, tr);
+            if (normalizeSearchText(tr.title)) dedupMap.set(titleKey, tr);
           } else {
-            const prev = dedupMap.get(stemKey);
+            const prev = dedupMap.get(existingKey);
             const prevTs = Number(prev.mtime) || 0;
             const curTs = Number(tr.mtime) || 0;
-            if (tr.source === 'original' && prev.source !== 'original') {
+            const keepNew = (tr.source === 'original' && prev.source !== 'original') ||
+              (curTs > 0 && (prevTs === 0 || curTs < prevTs));
+            if (keepNew) {
               dedupMap.set(stemKey, tr);
-            } else if (curTs > 0 && (prevTs === 0 || curTs < prevTs)) {
-              dedupMap.set(stemKey, tr);
+              if (normalizeSearchText(tr.title)) dedupMap.set(titleKey, tr);
             }
           }
         });
-        alb.tracks = Array.from(dedupMap.values());
+        const uniqueTracks = [];
+        const seenTrackIds = new Set();
+        dedupMap.forEach(tr => {
+          if (tr && !seenTrackIds.has(tr.id)) {
+            seenTrackIds.add(tr.id);
+            uniqueTracks.push(tr);
+          }
+        });
+        alb.tracks = uniqueTracks;
       });
-      return validAlbums;
+      // Deduplicate albums with the same composer + core title, keeping only the original (earliest/most original tracks)
+      const uniqueAlbumsMap = new Map();
+      validAlbums.forEach(alb => {
+        if (!alb.tracks || !alb.tracks.length) return;
+        const coreNorm = normalizeSearchText(stripLanguageAndYearTags(cleanDisplayAlbumName(alb.title, alb.artist)));
+        const artistNorm = normalizeSearchText(alb.artistId || alb.artist);
+        const albKey = coreNorm ? `${artistNorm}::${coreNorm}` : alb.id;
+        if (!uniqueAlbumsMap.has(albKey)) {
+          uniqueAlbumsMap.set(albKey, alb);
+        } else {
+          const prev = uniqueAlbumsMap.get(albKey);
+          const prevMinMtime = Math.min(...prev.tracks.map(t => Number(t.mtime) || Infinity));
+          const curMinMtime = Math.min(...alb.tracks.map(t => Number(t.mtime) || Infinity));
+          const isCurEarlier = Number.isFinite(curMinMtime) && (!Number.isFinite(prevMinMtime) || curMinMtime < prevMinMtime);
+          if (isCurEarlier || (alb.tracks.length > prev.tracks.length && curMinMtime === prevMinMtime)) {
+            uniqueAlbumsMap.set(albKey, alb);
+          }
+        }
+      });
+      return Array.from(uniqueAlbumsMap.values());
     }
 
     function loadAlbumsFromStorage() {
       try {
-        const raw = safeStorageGet(STORAGE_KEY, '[]');
-        const parsed = JSON.parse(raw || '[]');
+        const raw = safeStorageGet(STORAGE_KEY, null);
+        if (!raw) {
+          state.albums = [];
+          return;
+        }
+        const parsed = JSON.parse(raw);
         state.albums = hydrateAlbumsArrayFromRaw(parsed);
       } catch (e) {
         state.albums = [];
@@ -4593,6 +4628,16 @@
 
       container.innerHTML = `
         <div class="max-w-5xl mx-auto space-y-6 pb-6">
+          <div class="flex items-center justify-between gap-3">
+            <button type="button" onclick="openLibraryView()" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-xs font-semibold text-neutral-200 hover:text-white transition">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+              <span>Back to Library</span>
+            </button>
+            <button type="button" onclick="switchView('artist', '${alb.artistId}')" class="text-xs font-semibold text-neutral-300 hover:text-white transition truncate">
+              More by ${escapeHtml(alb.artist)} →
+            </button>
+          </div>
+
           <div class="flex flex-col sm:flex-row items-center sm:items-end gap-5 p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-[#2B1320] to-[#13131A] border border-white/10">
             <img src="${cov}" onerror="handleCoverImageError(this, '${alb.id}')" class="w-40 h-40 sm:w-48 sm:h-48 rounded-2xl object-cover shadow-2xl bg-neutral-900 shrink-0" />
             <div class="text-center sm:text-left space-y-2 min-w-0 flex-1">
@@ -4974,6 +5019,12 @@
       state.currentIndex = index;
       const track = state.queue[index];
       if (!track || !track.url) return;
+      const decodedPlayUrl = decodeURIComponent(String(track.url || '')).split('?')[0].split('#')[0];
+      if (!/\.(flac|wav)$/i.test(decodedPlayUrl)) {
+        showToast('Only lossless FLAC/WAV tracks are allowed — skipping...');
+        nextTrack(fromRemote);
+        return;
+      }
 
       ensureWebAudioGainPipeline();
 
@@ -6058,20 +6109,32 @@
         (alb.tracks || []).forEach(tr => {
           const decodedUrl = decodeURIComponent(String(tr.url || ''));
           const stemKey = decodedUrl.replace(/\.(flac|wav)$/i, '').toLowerCase() || normalizeSearchText(tr.title);
-          if (!dedupMap.has(stemKey)) {
+          const titleKey = `t:${normalizeSearchText(tr.title)}`;
+          const existingKey = dedupMap.has(stemKey) ? stemKey : (dedupMap.has(titleKey) ? titleKey : null);
+          if (!existingKey) {
             dedupMap.set(stemKey, tr);
+            if (normalizeSearchText(tr.title)) dedupMap.set(titleKey, tr);
           } else {
-            const prev = dedupMap.get(stemKey);
+            const prev = dedupMap.get(existingKey);
             const prevTs = Number(prev.mtime) || 0;
             const curTs = Number(tr.mtime) || 0;
-            if (tr.source === 'original' && prev.source !== 'original') {
+            const keepNew = (tr.source === 'original' && prev.source !== 'original') ||
+              (curTs > 0 && (prevTs === 0 || curTs < prevTs));
+            if (keepNew) {
               dedupMap.set(stemKey, tr);
-            } else if (curTs > 0 && (prevTs === 0 || curTs < prevTs)) {
-              dedupMap.set(stemKey, tr);
+              if (normalizeSearchText(tr.title)) dedupMap.set(titleKey, tr);
             }
           }
         });
-        alb.tracks = Array.from(dedupMap.values());
+        const uniqueTracks = [];
+        const seenTrackIds = new Set();
+        dedupMap.forEach(tr => {
+          if (tr && !seenTrackIds.has(tr.id)) {
+            seenTrackIds.add(tr.id);
+            uniqueTracks.push(tr);
+          }
+        });
+        alb.tracks = uniqueTracks;
       });
 
       return Array.from(folderMap.values());
@@ -6087,8 +6150,16 @@
         let added = 0;
         extracted.forEach(newAlb => {
           if (state.hiddenAlbums.includes(newAlb.id)) return;
+          if (!newAlb.tracks || !newAlb.tracks.length) return;
           applyCustomAlbumOverrideToAlbum(newAlb);
-          const idx = state.albums.findIndex(a => a.id === newAlb.id);
+          const coreNorm = normalizeSearchText(stripLanguageAndYearTags(cleanDisplayAlbumName(newAlb.title, newAlb.artist)));
+          const artistNorm = normalizeSearchText(newAlb.artistId || newAlb.artist);
+          const idx = state.albums.findIndex(a => {
+            if (a.id === newAlb.id) return true;
+            const aCore = normalizeSearchText(stripLanguageAndYearTags(cleanDisplayAlbumName(a.title, a.artist)));
+            const aArt = normalizeSearchText(a.artistId || a.artist);
+            return Boolean(coreNorm && aCore === coreNorm && aArt === artistNorm);
+          });
           if (idx === -1) {
             state.albums.push(newAlb);
             added++;
