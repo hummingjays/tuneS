@@ -6342,11 +6342,10 @@
 
     const IPOD_ROOT_ITEMS = [
       { id: 'coverflow', label: 'Cover Flow' },
-      { id: 'playlists', label: 'Playlists' },
+      { id: 'now-playing', label: 'Now Playing' },
       { id: 'artists', label: 'Artists' },
       { id: 'albums', label: 'Albums' },
       { id: 'songs', label: 'Songs' },
-      { id: 'genres', label: 'Genres' },
       { id: 'search', label: 'Search' }
     ];
 
@@ -6474,6 +6473,8 @@
       if (scr.type === 'root') {
         if (item.id === 'coverflow') {
           ipodState.stack.push({ type: 'coverflow', title: 'Cover Flow', index: 0, artistId: null });
+        } else if (item.id === 'now-playing') {
+          ipodState.stack.push({ type: 'now-playing', title: 'Now Playing', index: 0 });
         } else if (item.id === 'playlists') {
           ipodState.stack.push({ type: 'playlists', title: 'Playlists', index: 0 });
         } else if (item.id === 'artists') {
@@ -6482,8 +6483,6 @@
           ipodState.stack.push({ type: 'albums', title: 'Albums', index: 0 });
         } else if (item.id === 'songs') {
           ipodState.stack.push({ type: 'songs', title: 'Songs', index: 0 });
-        } else if (item.id === 'genres') {
-          ipodState.stack.push({ type: 'genres', title: 'Genres', index: 0 });
         } else if (item.id === 'search') {
           ipodState.stack.push({ type: 'search', title: 'Search', index: 0 });
         }
