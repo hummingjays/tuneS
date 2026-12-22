@@ -808,7 +808,10 @@
           <div>
             <div class="px-3 mb-1.5 flex items-center justify-between">
               <span class="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Playlists</span>
-              <button type="button" onclick="openCreatePlaylistModal()" class="text-[10px] font-bold text-[#FA243C] hover:underline">+ New</button>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="openAddSharedPlaylistModal()" class="text-[10px] font-bold text-emerald-400 hover:underline">+ Add Code</button>
+                <button type="button" onclick="openCreatePlaylistModal()" class="text-[10px] font-bold text-[#FA243C] hover:underline">+ New</button>
+              </div>
             </div>
             <div id="sidebar-playlist-list" class="space-y-0.5"></div>
           </div>
@@ -1370,6 +1373,16 @@
 
       <div class="space-y-2">
         <label id="import-playlist-input-label" for="import-playlist-input" class="block text-xs font-semibold text-neutral-300">Paste tune-S Share Link or Code (TUNES-PL-...)</label>
+        <div id="import-external-file-row" class="hidden flex items-center justify-between gap-2 pb-1">
+          <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-bold text-white cursor-pointer transition">
+            <svg class="w-3.5 h-3.5 text-[#FA243C]" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 15V3m0 0l-4 4m4-4l4 4"/>
+            </svg>
+            <span>Upload CSV / TXT</span>
+            <input id="import-playlist-file-input" type="file" accept=".csv,.txt,text/csv,text/plain" onchange="handleImportPlaylistFile(event)" class="hidden" />
+          </label>
+          <span class="text-[10px] text-neutral-400">Spotify, Apple Music &amp; YouTube exports</span>
+        </div>
         <textarea id="import-playlist-input" rows="4" placeholder="Paste the tune-S Share Link (?pl=...) or Playlist Code (TUNES-PL-...) copied from another browser or user..."
           oninput="previewIncomingPlaylistImport()"
           class="w-full bg-black/45 border border-white/15 focus:border-[#FA243C] rounded-2xl px-3.5 py-2.5 text-xs font-mono text-white placeholder-neutral-500 outline-none transition resize-none"></textarea>
@@ -5487,10 +5500,12 @@
       const m = document.getElementById('import-playlist-modal');
       const inp = document.getElementById('import-playlist-input');
       const nameInp = document.getElementById('import-playlist-name-input');
+      const fileInp = document.getElementById('import-playlist-file-input');
       const err = document.getElementById('import-playlist-error');
       const prev = document.getElementById('import-playlist-preview-box');
       if (inp) inp.value = '';
       if (nameInp) nameInp.value = '';
+      if (fileInp) fileInp.value = '';
       if (err) err.classList.add('hidden');
       if (prev) prev.classList.add('hidden');
       switchImportModalTab('tunes');
@@ -5508,16 +5523,102 @@
       const tBtn = document.getElementById('import-tab-tunes');
       const eBtn = document.getElementById('import-tab-external');
       const label = document.getElementById('import-playlist-input-label');
+      const fileRow = document.getElementById('import-external-file-row');
+      const inp = document.getElementById('import-playlist-input');
       if (tBtn && eBtn) {
         tBtn.className = `py-2 px-3 rounded-xl text-xs font-extrabold transition ${tab === 'tunes' ? 'bg-[#FA243C] text-white shadow' : 'text-neutral-300 hover:text-white'}`;
         eBtn.className = `py-2 px-3 rounded-xl text-xs font-bold transition ${tab === 'external' ? 'bg-[#FA243C] text-white shadow' : 'text-neutral-300 hover:text-white'}`;
       }
+      if (fileRow) {
+        fileRow.classList.toggle('hidden', tab !== 'external');
+      }
       if (label) {
         label.textContent = tab === 'tunes'
           ? 'Paste tune-S Share Link or Code (TUNES-PL-...)'
-          : 'Paste song list (one song title per line)';
+          : 'Upload a CSV/TXT file or paste song names (one per line)';
+      }
+      if (inp) {
+        inp.placeholder = tab === 'tunes'
+          ? 'Paste the tune-S Share Link (?pl=...) or Playlist Code (TUNES-PL-...) copied from another browser or user...'
+          : 'Upload an exported CSV/TXT from Spotify, Apple Music, or YouTube — or paste song titles here (one per line)...';
       }
       previewIncomingPlaylistImport();
+    }
+
+    function parseCsvRowLine(line) {
+      const out = [];
+      let cur = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') {
+            cur += '"';
+            i++;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if ((ch === ',' || ch === '\t') && !inQuotes) {
+          out.push(cur.trim());
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+      out.push(cur.trim());
+      return out;
+    }
+
+    function extractTrackQueriesFromCsvOrText(rawText) {
+      const lines = String(rawText || '')
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean);
+      if (!lines.length) return [];
+
+      // Check if first line looks like a CSV/TSV header
+      const firstCols = parseCsvRowLine(lines[0]).map(c => c.toLowerCase());
+      const titleColIdx = firstCols.findIndex(c => /^(?:track\s*name|song\s*name|song|title|name|track)$/.test(c));
+      const artistColIdx = firstCols.findIndex(c => /^(?:artist\s*name\(s\)|artist\s*name|artists?|composer|creator)$/.test(c));
+
+      if (titleColIdx >= 0 && lines.length > 1) {
+        const queries = [];
+        for (let i = 1; i < lines.length; i++) {
+          const cols = parseCsvRowLine(lines[i]);
+          const t = (cols[titleColIdx] || '').trim();
+          const a = artistColIdx >= 0 ? (cols[artistColIdx] || '').trim() : '';
+          if (t) queries.push({ title: t, artist: a, raw: a ? `${t} ${a}` : t });
+        }
+        return queries;
+      }
+
+      // Plain text: one song per line (supports "Song - Artist" or "Song Title")
+      return lines.map(l => {
+        const cleaned = l.replace(/^\d+[\s.)\-]+/, '').trim();
+        const parts = cleaned.split(/\s+[-–—]\s+/);
+        return {
+          title: (parts[0] || cleaned).trim(),
+          artist: (parts[1] || '').trim(),
+          raw: cleaned
+        };
+      });
+    }
+
+    function handleImportPlaylistFile(event) {
+      const file = event?.target?.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const inp = document.getElementById('import-playlist-input');
+        const nameInp = document.getElementById('import-playlist-name-input');
+        if (inp) inp.value = String(reader.result || '');
+        if (nameInp && !nameInp.value.trim()) {
+          nameInp.value = file.name.replace(/\.(csv|txt)$/i, '').replace(/[_-]+/g, ' ').trim();
+        }
+        previewIncomingPlaylistImport();
+      };
+      reader.onerror = () => showToast('Could not read the selected file.');
+      reader.readAsText(file);
     }
 
     function previewIncomingPlaylistImport() {
@@ -5549,26 +5650,39 @@
       }
 
       if (activeImportModalTab === 'external') {
-        const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const entries = extractTrackQueriesFromCsvOrText(raw);
         const matched = [];
-        lines.forEach(line => {
-          const toks = normalizeSearchText(line).split(' ').filter(Boolean);
-          if (!toks.length) return;
+        entries.forEach(entry => {
+          const titleToks = normalizeSearchText(entry.title).split(' ').filter(Boolean);
+          const fullToks = normalizeSearchText(entry.raw).split(' ').filter(Boolean);
+          if (!titleToks.length) return;
+          let hit = null;
           for (const alb of state.albums) {
-            const hit = (alb.tracks || []).find(t => matchesSearchQuery(`${t.title} ${t.artist} ${t.singers || ''}`, toks));
-            if (hit && !matched.some(m => m.id === hit.id)) {
-              matched.push(hit);
-              break;
+            hit = (alb.tracks || []).find(t => matchesSearchQuery(`${t.title} ${t.artist} ${t.singers || ''}`, fullToks));
+            if (hit) break;
+          }
+          if (!hit) {
+            for (const alb of state.albums) {
+              hit = (alb.tracks || []).find(t => matchesSearchQuery(`${t.title}`, titleToks));
+              if (hit) break;
             }
+          }
+          if (hit && !matched.some(m => m.id === hit.id)) {
+            matched.push(hit);
           }
         });
         if (matched.length) {
-          parsedImportPayload = { name: 'Imported Playlist', tracks: matched };
-          if (prevName) prevName.textContent = 'Imported Playlist';
+          const customName = (document.getElementById('import-playlist-name-input')?.value || '').trim();
+          const finalName = customName || 'Imported Playlist';
+          parsedImportPayload = { name: finalName, tracks: matched };
+          if (prevName) prevName.textContent = finalName;
           if (prevMeta) prevMeta.textContent = `${matched.length} songs matched in tune-S catalog`;
-          if (prevRatio) prevRatio.textContent = `${matched.length}/${lines.length}`;
-          if (prevTracks) prevTracks.innerHTML = matched.slice(0, 12).map(t => `<div class="truncate">• ${escapeHtml(t.title)}</div>`).join('');
+          if (prevRatio) prevRatio.textContent = `${matched.length}/${entries.length} matched`;
+          if (prevTracks) prevTracks.innerHTML = matched.slice(0, 12).map(t => `<div class="truncate">• ${escapeHtml(t.title)} — ${escapeHtml(t.artist)}</div>`).join('');
           prev?.classList.remove('hidden');
+        } else if (err) {
+          err.textContent = 'No matching songs found in your tune-S catalog for the pasted CSV/text.';
+          err.classList.remove('hidden');
         }
       } else {
         if (err) {
