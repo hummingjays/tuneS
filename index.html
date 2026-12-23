@@ -658,6 +658,31 @@
       background: linear-gradient(180deg, #74B9FF 0%, #2B82F6 50%, #1562D1 100%);
       transition: width 0.2s linear;
     }
+    @keyframes ipodClassicArtPan {
+      0% {
+        transform: scale(1) translate3d(0, 0, 0);
+      }
+      50% {
+        transform: scale(1.1) translate3d(-2%, -1.5%, 0);
+      }
+      100% {
+        transform: scale(1.04) translate3d(2%, 1%, 0);
+      }
+    }
+    .ipod-split-art-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0;
+      transition: opacity 0.85s ease-in-out;
+      will-change: transform, opacity;
+    }
+    .ipod-split-art-img.is-active {
+      opacity: 1;
+      animation: ipodClassicArtPan 10s ease-in-out infinite alternate;
+    }
   </style>
 </head>
 <body id="app-body-root" class="app-shell-root w-screen overflow-hidden flex flex-col bg-[#0B0B0F] text-white select-none">
@@ -6392,15 +6417,72 @@
       wheelAngle: null,
       wheelAccum: 0,
       volumeOverlayVisible: false,
-      volumeOverlayTimer: null
+      volumeOverlayTimer: null,
+      rootPreviewIdx: 0,
+      rootPreviewTimer: null,
+      rootPreviewPool: [],
+      rootPreviewActiveLayer: 0
     };
 
-    function ipodHaptic(type = 'tick') {
-      try {
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          navigator.vibrate(type === 'click' ? 12 : 6);
+    function stopIpodRootSlideshow() {
+      if (ipodState.rootPreviewTimer) {
+        clearInterval(ipodState.rootPreviewTimer);
+        ipodState.rootPreviewTimer = null;
+      }
+    }
+
+    function getIpodRootPreviewPool(selectedItemId) {
+      const validAlbums = state.albums.filter(a => a && isValidRealCoverUrl(getAlbumDisplayCover(a)));
+      const source = validAlbums.length ? validAlbums : state.albums;
+      if (selectedItemId === 'now-playing') {
+        const cur = getCurrentTrack() || state.lastPlayedTrack;
+        if (cur && cur.cover) {
+          return [{ id: cur.albumId || 'np', cover: cur.cover }];
         }
-      } catch (_) {}
+      }
+      if (!source.length) return [];
+      const shuffled = [...source].sort(() => Math.random() - 0.5);
+      return shuffled.slice(0, 24).map(a => ({ id: a.id, cover: getAlbumDisplayCover(a) }));
+    }
+
+    function advanceIpodRootSlideshow() {
+      if (interfaceMode !== 'ipod') {
+        stopIpodRootSlideshow();
+        return;
+      }
+      const scr = ipodGetTop();
+      if (!scr || scr.type !== 'root') {
+        stopIpodRootSlideshow();
+        return;
+      }
+      const pool = ipodState.rootPreviewPool;
+      if (!pool || pool.length <= 1) return;
+
+      ipodState.rootPreviewIdx = (ipodState.rootPreviewIdx + 1) % pool.length;
+      const nextItem = pool[ipodState.rootPreviewIdx];
+      const nextLayer = ipodState.rootPreviewActiveLayer === 0 ? 1 : 0;
+      const curEl = document.getElementById(`ipod-root-art-${ipodState.rootPreviewActiveLayer}`);
+      const nextEl = document.getElementById(`ipod-root-art-${nextLayer}`);
+      if (!curEl || !nextEl) return;
+
+      nextEl.dataset.fallbackApplied = '0';
+      nextEl.src = nextItem.cover || FALLBACK_COVER_ART;
+      nextEl.onerror = () => handleCoverImageError(nextEl, nextItem.id);
+      nextEl.classList.add('is-active');
+      curEl.classList.remove('is-active');
+      ipodState.rootPreviewActiveLayer = nextLayer;
+    }
+
+    function startIpodRootSlideshow(selectedItemId) {
+      stopIpodRootSlideshow();
+      const pool = getIpodRootPreviewPool(selectedItemId);
+      ipodState.rootPreviewPool = pool;
+      if (pool.length <= 1) return;
+      ipodState.rootPreviewTimer = setInterval(advanceIpodRootSlideshow, 3600);
+    }
+
+    function ipodHaptic() {
+      // Optional haptic/click feedback hook for iPod controls
     }
 
     function ipodShowVolumeBar() {
@@ -6482,6 +6564,7 @@
         initIpodClickWheelDrag();
         renderIpodScreen();
       } else {
+        stopIpodRootSlideshow();
         overlay?.classList.add('hidden');
         overlay?.classList.remove('flex');
       }
@@ -6693,8 +6776,12 @@
 
       // Root Split Screen
       if (scr.type === 'root') {
-        const previewAlb = state.albums[scr.index % Math.max(1, state.albums.length)] || state.albums[0];
-        const previewCover = previewAlb ? getAlbumDisplayCover(previewAlb) : FALLBACK_COVER_ART;
+        const selectedItem = IPOD_ROOT_ITEMS[scr.index] || IPOD_ROOT_ITEMS[0];
+        const pool = getIpodRootPreviewPool(selectedItem?.id);
+        ipodState.rootPreviewPool = pool;
+        ipodState.rootPreviewIdx = 0;
+        ipodState.rootPreviewActiveLayer = 0;
+        const initialItem = pool[0] || { id: '', cover: FALLBACK_COVER_ART };
         body.innerHTML = `
           <div class="grid grid-cols-2 h-full w-full">
             <div class="h-full overflow-y-auto border-r border-black/10 bg-white">
@@ -6706,12 +6793,16 @@
               `).join('')}
             </div>
             <div class="h-full relative overflow-hidden bg-neutral-900">
-              <img src="${previewCover}" onerror="this.src='${FALLBACK_COVER_ART}'" class="w-full h-full object-cover" />
+              <img id="ipod-root-art-0" src="${initialItem.cover}" onerror="handleCoverImageError(this, '${initialItem.id}')" class="ipod-split-art-img is-active" />
+              <img id="ipod-root-art-1" src="${initialItem.cover}" onerror="handleCoverImageError(this, '${initialItem.id}')" class="ipod-split-art-img" />
             </div>
           </div>
         `;
+        startIpodRootSlideshow(selectedItem?.id);
         return;
       }
+
+      stopIpodRootSlideshow();
 
       // Cover Flow (global or per-artist) with Flip Tracklist
       if (scr.type === 'coverflow') {
