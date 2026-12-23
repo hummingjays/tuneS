@@ -4429,50 +4429,95 @@
 
       container.innerHTML = `
         <div class="max-w-6xl mx-auto space-y-5 pb-6">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-3">
             <div>
               <h1 class="text-2xl sm:text-3xl font-black text-white">All Songs</h1>
               <p class="text-xs text-neutral-400 mt-0.5">${songs.length} lossless tracks across ${state.albums.length} albums</p>
             </div>
-            <button onclick="playTrackFromList(window._allSongsList, 0)" class="px-5 py-2.5 rounded-full bg-[#FA243C] text-white text-xs font-extrabold shadow">
-              Play All
-            </button>
+            ${songs.length ? `
+              <button onclick="playTrackFromList(window._allSongsList, 0)" class="px-5 py-2.5 rounded-full bg-[#FA243C] hover:bg-[#E01E34] text-white text-xs font-extrabold shadow transition shrink-0">
+                ▶ Play All
+              </button>
+            ` : ''}
           </div>
-          <div class="rounded-2xl bg-white/[0.03] border border-white/[0.07] divide-y divide-white/[0.06] overflow-hidden">
-            ${songs.slice(0, 250).map((tr, i) => {
-              const cur = getCurrentTrack();
-              const isPlayingThis = Boolean(cur && cur.id === tr.id);
-              return `
-                <div onclick="playTrackFromList(window._allSongsList, ${i})" class="flex items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-2.5 hover:bg-white/[0.06] cursor-pointer transition group ${isPlayingThis ? 'bg-[#FA243C]/12' : ''}">
-                  <div class="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                    <img src="${tr.cover}" onerror="handleCoverImageError(this, '${tr.albumId}')" class="w-10 h-10 rounded-lg object-cover shrink-0" />
-                    <div class="min-w-0 flex-1">
-                      <div class="flex items-center gap-2">
-                        ${isPlayingThis ? renderEqualizerBarsHtml(state.isPlaying) : ''}
-                        <span class="text-xs sm:text-sm font-semibold truncate ${isPlayingThis ? 'text-[#FA243C]' : 'text-white group-hover:text-[#FA243C]'}">${escapeHtml(tr.title)}</span>
+          ${songs.length ? `
+            <div class="rounded-2xl bg-white/[0.03] border border-white/[0.07] divide-y divide-white/[0.06] overflow-hidden">
+              ${songs.slice(0, 250).map((tr, i) => {
+                const cur = getCurrentTrack();
+                const isPlayingThis = Boolean(cur && cur.id === tr.id);
+                return `
+                  <div onclick="playTrackFromList(window._allSongsList, ${i})" class="flex items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-2.5 hover:bg-white/[0.06] cursor-pointer transition group ${isPlayingThis ? 'bg-[#FA243C]/12' : ''}">
+                    <div class="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                      <img src="${tr.cover}" onerror="handleCoverImageError(this, '${tr.albumId}')" class="w-10 h-10 rounded-lg object-cover shrink-0" />
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2">
+                          ${isPlayingThis ? renderEqualizerBarsHtml(state.isPlaying) : ''}
+                          <span class="text-xs sm:text-sm font-semibold truncate ${isPlayingThis ? 'text-[#FA243C]' : 'text-white group-hover:text-[#FA243C]'}">${escapeHtml(tr.title)}</span>
+                        </div>
+                        <div class="text-[11px] sm:text-xs text-neutral-400 truncate">
+                          ${tr.singers ? `<span class="text-neutral-200 font-medium">${escapeHtml(tr.singers)}</span> • ` : ''}${escapeHtml(tr.artist)} • ${escapeHtml(cleanDisplayAlbumName(tr.albumTitle))}
+                        </div>
                       </div>
-                      <div class="text-[11px] sm:text-xs text-neutral-400 truncate">${tr.singers ? `${escapeHtml(tr.singers)} • ` : ''}${escapeHtml(tr.artist)} • ${escapeHtml(tr.albumTitle)}</div>
+                    </div>
+                    <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                      <button onclick="event.stopPropagation(); openAddToPlaylistModal('${tr.id}')" title="Add to Playlist"
+                        class="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
+                      </button>
+                      <span class="text-[11px] sm:text-xs text-neutral-500 tabular-nums">${tr.durationFormatted || formatTime(tr.duration)}</span>
                     </div>
                   </div>
-                  <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                    <button onclick="event.stopPropagation(); openAddToPlaylistModal('${tr.id}')" title="Add to Playlist"
-                      class="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition">
-                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
-                    </button>
-                    <span class="text-[11px] sm:text-xs text-neutral-500 tabular-nums">${tr.durationFormatted || formatTime(tr.duration)}</span>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
+                `;
+              }).join('')}
+            </div>
+          ` : `<div class="text-center py-12 text-neutral-400 text-sm">No songs loaded yet.</div>`}
         </div>
       `;
+    }
+
+    function getAlbumUploadTimestamp(alb) {
+      if (!alb) return 0;
+      const trackMax = (alb.tracks || []).reduce((max, t) => Math.max(max, Number(t.mtime) || 0), 0);
+      return Math.max(trackMax, Number(alb.latestMtime) || 0);
+    }
+
+    function formatUploadDateBadge(ts) {
+      const n = Number(ts) || 0;
+      if (n <= 0) return '';
+      const ms = n > 1e12 ? n : n * 1000;
+      try {
+        return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+      } catch (e) {
+        return '';
+      }
     }
 
     function renderArtistView(container) {
       const art = ARTISTS_DIRECTORY.find(a => a.id === state.selectedArtistId) || ARTISTS_DIRECTORY[0];
       const artistAlbums = state.albums.filter(a => a.artistId === art.id || normalizeSearchText(a.artist) === normalizeSearchText(art.name));
+      const latestArtistAlbums = [...artistAlbums]
+        .sort((a, b) => getAlbumUploadTimestamp(b) - getAlbumUploadTimestamp(a))
+        .slice(0, 6);
       window._currentArtistSongs = artistAlbums.flatMap(a => a.tracks || []);
+
+      const renderArtistAlbumCard = (alb, idx, showDateBadge = false) => {
+        const cov = getAlbumDisplayCover(alb);
+        const imgPriority = idx < 10 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"';
+        const uploadTs = showDateBadge ? getAlbumUploadTimestamp(alb) : 0;
+        const dateLabel = uploadTs ? formatUploadDateBadge(uploadTs) : '';
+        return `
+          <div onclick="switchView('album', '${alb.id}')" class="group cursor-pointer space-y-2 min-w-0">
+            <div class="relative aspect-square rounded-2xl overflow-hidden bg-neutral-900 shadow-lg">
+              <img src="${cov}" ${imgPriority} decoding="async" onerror="handleCoverImageError(this, '${alb.id}')" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+              ${showDateBadge ? `<span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-[#FA243C]/90 text-[9px] font-extrabold uppercase tracking-wider text-white shadow">Latest</span>` : ''}
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs sm:text-sm font-bold text-white truncate group-hover:text-[#FA243C]">${escapeHtml(alb.title)}</div>
+              <div class="text-[11px] text-neutral-400 truncate">${alb.tracks?.length || 0} songs${dateLabel ? ` • ${escapeHtml(dateLabel)}` : ''}</div>
+            </div>
+          </div>
+        `;
+      };
 
       container.innerHTML = `
         <div class="max-w-6xl mx-auto space-y-6 pb-20">
@@ -4489,24 +4534,24 @@
             </div>
           </div>
 
+          ${latestArtistAlbums.length ? `
           <section class="space-y-3">
-            <h2 class="text-lg font-extrabold text-white">Albums (${artistAlbums.length})</h2>
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="text-[10px] font-extrabold uppercase tracking-widest text-[#FA243C]">NEW UPLOADS</div>
+                <h2 class="text-lg font-extrabold text-white">Latest Albums (${latestArtistAlbums.length})</h2>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 sm:gap-4">
+              ${latestArtistAlbums.map((alb, idx) => renderArtistAlbumCard(alb, idx, true)).join('')}
+            </div>
+          </section>
+          ` : ''}
+
+          <section class="space-y-3">
+            <h2 class="text-lg font-extrabold text-white">All Albums (${artistAlbums.length})</h2>
             <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-              ${artistAlbums.map((alb, idx) => {
-                const cov = getAlbumDisplayCover(alb);
-                const imgPriority = idx < 10 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"';
-                return `
-                  <div onclick="switchView('album', '${alb.id}')" class="group cursor-pointer space-y-2 min-w-0">
-                    <div class="aspect-square rounded-2xl overflow-hidden bg-neutral-900 shadow-lg">
-                      <img src="${cov}" ${imgPriority} decoding="async" onerror="handleCoverImageError(this, '${alb.id}')" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
-                    </div>
-                    <div class="min-w-0">
-                      <div class="text-xs sm:text-sm font-bold text-white truncate group-hover:text-[#FA243C]">${escapeHtml(alb.title)}</div>
-                      <div class="text-[11px] text-neutral-400 truncate">${alb.tracks?.length || 0} songs</div>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
+              ${artistAlbums.map((alb, idx) => renderArtistAlbumCard(alb, idx, false)).join('')}
             </div>
           </section>
         </div>
