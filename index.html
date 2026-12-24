@@ -1,4 +1,4 @@
-
+```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -2210,28 +2210,160 @@
         .replace(/\s*-\s*Original\s+Soundtrack\b/gi, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
+      // Strip trailing composer suffix (e.g. "Mudhalvan - A.R. Rahman")
+      const trailMatch = t.match(/^(.+?)\s*[-–—:]\s*([^-–—:]+)$/);
+      if (trailMatch) {
+        const mainPart = trailMatch[1].trim();
+        const suffix = trailMatch[2].trim();
+        if (mainPart && !isSuspiciousAlbumTitle(mainPart) && (
+          (composerName && doesComposerMatchCandidate(composerName, suffix)) ||
+          Object.values(COMPOSER_ALIAS_MAP).some(aliases => aliases.some(a => normalizeSearchText(suffix) === a))
+        )) {
+          t = mainPart;
+        }
+      }
       return t || stripLeadingComposerPrefix(rawTitle, composerName) || String(rawTitle || '').trim();
     }
+    function getCanonicalAlbumDedupKey(alb) {
+      if (!alb) return '';
+      const coreNorm = normalizeSearchText(stripLanguageAndYearTags(cleanDisplayAlbumName(alb.title, alb.artist)));
+      const artistNorm = normalizeSearchText(alb.artistId || alb.artist);
+      return coreNorm ? `${artistNorm}::${coreNorm}` : String(alb.id || '');
+    }
 
-    function applyVerifiedAlbumTitle(alb, verifiedTitle, yearHint = '') {
-      if (!alb || !verifiedTitle) return false;
-      if (state.customAlbumOverrides?.[alb.id]?.title) return false;
-      let nextTitle = cleanDisplayAlbumName(verifiedTitle, alb.artist);
-      if (!nextTitle || isSuspiciousAlbumTitle(nextTitle)) return false;
+    function areAlbumTracklistsMatching(albA, albB) {
+      const tracksA = (albA?.tracks || []).map(t => normalizeSearchText(t.title)).filter(Boolean);
+      const tracksB = (albB?.tracks || []).map(t => normalizeSearchText(t.title)).filter(Boolean);
+      if (!tracksA.length || !tracksB.length) return false;
+      const setA = new Set(tracksA);
+      const setB = new Set(tracksB);
+      let overlap = 0;
+      setA.forEach(t => {
+        if (setB.has(t)) overlap++;
+      });
+      const minUnique = Math.min(setA.size, setB.size);
+      // Consider them the same album only if at least 80% of the smaller tracklist matches
+      return minUnique > 0 && (overlap / minUnique) >= 0.8;
+    }
 
-      const cleanYear = String(yearHint || alb.year || '').match(/\b(19|20)\d{2}\b/)?.[0] || '';
-      if (cleanYear && !/\(\s*(?:19|20)\d{2}\s*\)/.test(nextTitle) && !/\b(?:19|20)\d{2}\b/.test(nextTitle)) {
-        nextTitle = `${nextTitle} (${cleanYear})`;
-      }
+    function deduplicateAlbumsList(albums) {
+      if (!Array.isArray(albums)) return [];
+      const bucketsByName = new Map();
+      const result = [];
+      albums.forEach(alb => {
+        if (!alb || !alb.tracks || !alb.tracks.length) return;
+        const albKey = getCanonicalAlbumDedupKey(alb);
+        const candidates = bucketsByName.get(albKey) || [];
+        const matchIdx = candidates.findIndex(prev => areAlbumTracklistsMatching(prev, alb));
 
-      if (nextTitle !== alb.title) {
-        alb.title = nextTitle;
-        if (cleanYear) alb.year = cleanYear;
-        alb._onlineChecked = false;
-        (alb.tracks || []).forEach(t => { t.albumTitle = nextTitle; });
+        if (matchIdx === -1) {
+          candidates.push(alb);
+          bucketsByName.set(albKey, candidates);
+          result.push(alb);
+        } else {
+          const prev = candidates[matchIdx];
+          const prevTracks = prev.tracks || [];
+          const curTracks = alb.tracks || [];
+          const prevMinMtime = Math.min(...prevTracks.map(t => Number(t.mtime) || Infinity));
+          const curMinMtime = Math.min(...curTracks.map(t => Number(t.mtime) || Infinity));
+          const prevHasCover = isValidRealCoverUrl(prev.cover) ? 1 : 0;
+          const curHasCover = isValidRealCoverUrl(alb.cover) ? 1 : 0;
+          const isCurBetter =
+            (curTracks.length > prevTracks.length) ||
+            (curTracks.length === prevTracks.length && curHasCover > prevHasCover) ||
+            (curTracks.length === prevTracks.length && curHasCover === prevHasCover &&
+              Number.isFinite(curMinMtime) && (!Number.isFinite(prevMinMtime) || curMinMtime < prevMinMtime)) ||
+            (curTracks.length === prevTracks.length && curHasCover === prevHasCover &&
+              curMinMtime === prevMinMtime && String(alb.id || '').localeCompare(String(prev.id || '')) < 0);
+          if (isCurBetter) {
+            if (!isValidRealCoverUrl(alb.cover) && isValidRealCoverUrl(prev.cover)) {
+              alb.cover = prev.cover;
+            }
+            candidates[matchIdx] = alb;
+            const resIdx = result.indexOf(prev);
+            if (resIdx !== -1) result[resIdx] = alb;
+          } else if (!isValidRealCoverUrl(prev.cover) && isValidRealCoverUrl(alb.cover)) {
+            prev.cover = alb.cover;
+          }
+        }
+      });
+      return result;
+    }
+
+    function hydrateAlbumsArrayFromRaw(parsed) {
+      if (!Array.isArray(parsed)) return [];
+      const validAlbums = parsed.filter(a => {
+        if (!a || !a.id || state.hiddenAlbums.includes(a.id)) return false;
+        if (/c\s*[:%]?\s*(?:3a)?[\/\\]+addar/i.test(String(a.title || ''))) return false;
+        if ((a.tracks || []).some(t => /c\s*[:%]?\s*(?:3a)?[\/\\]+addar/i.test(decodeURIComponent(String(t.url || ''))))) return false;
         return true;
-      }
-      return false;
+      });
+      validAlbums.forEach(alb => {
+        const cleanedTitle = cleanDisplayAlbumName(alb.title, alb.artist);
+        if (cleanedTitle && cleanedTitle !== alb.title) {
+          alb.title = cleanedTitle;
+          alb._onlineChecked = false;
+        }
+        if (isSuspiciousAlbumTitle(alb.title)) {
+          alb._onlineChecked = false;
+          (alb.tracks || []).forEach(t => { t._headerHydrated = false; });
+        }
+        if (state.permanentCovers[alb.id] && isValidRealCoverUrl(state.permanentCovers[alb.id])) {
+          alb.cover = state.permanentCovers[alb.id];
+        } else if (!isValidRealCoverUrl(alb.cover)) {
+          alb.cover = '';
+          alb._onlineChecked = false;
+        }
+        applyCustomAlbumOverrideToAlbum(alb);
+        const resolvedCov = getAlbumDisplayCover(alb);
+        const dedupMap = new Map();
+        (alb.tracks || []).forEach(tr => {
+          const decodedUrl = decodeURIComponent(String(tr.url || ''));
+          // Only keep original lossless FLAC/WAV files (drop derived MP3/M4A copies)
+          if (!/\.(flac|wav)$/i.test(decodedUrl)) return;
+          if (tr.source && tr.source !== 'original') return;
+
+          const cleaned = parseTrackTitleAndSingers(tr.title, alb.artist);
+          tr.title = cleaned.title;
+          tr.singers = sanitizeSingersList(tr.singers || '', alb.artist) || cleaned.singers || '';
+          if (!tr.singers) {
+            tr._headerHydrated = false;
+            tr._webEnriched = false;
+          }
+          tr.cover = resolvedCov;
+          tr.albumTitle = alb.title;
+          tr.artist = alb.artist;
+          tr.artistId = alb.artistId;
+
+          const stemKey = decodedUrl.replace(/\.(flac|wav)$/i, '').toLowerCase() || normalizeSearchText(tr.title);
+          const titleKey = `t:${normalizeSearchText(tr.title)}`;
+          const existingKey = dedupMap.has(stemKey) ? stemKey : (dedupMap.has(titleKey) ? titleKey : null);
+          if (!existingKey) {
+            dedupMap.set(stemKey, tr);
+            if (normalizeSearchText(tr.title)) dedupMap.set(titleKey, tr);
+          } else {
+            const prev = dedupMap.get(existingKey);
+            const prevTs = Number(prev.mtime) || 0;
+            const curTs = Number(tr.mtime) || 0;
+            const keepNew = (tr.source === 'original' && prev.source !== 'original') ||
+              (curTs > 0 && (prevTs === 0 || curTs < prevTs));
+            if (keepNew) {
+              dedupMap.set(stemKey, tr);
+              if (normalizeSearchText(tr.title)) dedupMap.set(titleKey, tr);
+            }
+          }
+        });
+        const uniqueTracks = [];
+        const seenTrackIds = new Set();
+        dedupMap.forEach(tr => {
+          if (tr && !seenTrackIds.has(tr.id)) {
+            seenTrackIds.add(tr.id);
+            uniqueTracks.push(tr);
+          }
+        });
+        alb.tracks = uniqueTracks;
+      });
+      return deduplicateAlbumsList(validAlbums);
     }
 
     const COMPOSER_ALIAS_MAP = {
@@ -2773,101 +2905,6 @@
       if (!track) return;
       state.lastPlayedTrack = track;
       safeStorageSet(LAST_PLAYED_STORAGE_KEY, JSON.stringify(track));
-    }
-
-    function hydrateAlbumsArrayFromRaw(parsed) {
-      if (!Array.isArray(parsed)) return [];
-      const validAlbums = parsed.filter(a => {
-        if (!a || !a.id || state.hiddenAlbums.includes(a.id)) return false;
-        if (/c\s*[:%]?\s*(?:3a)?[\/\\]+addar/i.test(String(a.title || ''))) return false;
-        if ((a.tracks || []).some(t => /c\s*[:%]?\s*(?:3a)?[\/\\]+addar/i.test(decodeURIComponent(String(t.url || ''))))) return false;
-        return true;
-      });
-      validAlbums.forEach(alb => {
-        const strippedTitle = stripLeadingComposerPrefix(alb.title, alb.artist);
-        if (strippedTitle && strippedTitle !== alb.title) {
-          alb.title = strippedTitle;
-          alb._onlineChecked = false;
-        }
-        if (isSuspiciousAlbumTitle(alb.title)) {
-          alb._onlineChecked = false;
-          (alb.tracks || []).forEach(t => { t._headerHydrated = false; });
-        }
-        if (state.permanentCovers[alb.id] && isValidRealCoverUrl(state.permanentCovers[alb.id])) {
-          alb.cover = state.permanentCovers[alb.id];
-        } else if (!isValidRealCoverUrl(alb.cover)) {
-          alb.cover = '';
-          alb._onlineChecked = false;
-        }
-        applyCustomAlbumOverrideToAlbum(alb);
-        const resolvedCov = getAlbumDisplayCover(alb);
-        const dedupMap = new Map();
-        (alb.tracks || []).forEach(tr => {
-          const decodedUrl = decodeURIComponent(String(tr.url || ''));
-          // Only keep original lossless FLAC/WAV files (drop derived MP3/M4A copies)
-          if (!/\.(flac|wav)$/i.test(decodedUrl)) return;
-          if (tr.source && tr.source !== 'original') return;
-
-          const cleaned = parseTrackTitleAndSingers(tr.title, alb.artist);
-          tr.title = cleaned.title;
-          tr.singers = sanitizeSingersList(tr.singers || '', alb.artist) || cleaned.singers || '';
-          if (!tr.singers) {
-            tr._headerHydrated = false;
-            tr._webEnriched = false;
-          }
-          tr.cover = resolvedCov;
-          tr.albumTitle = alb.title;
-          tr.artist = alb.artist;
-          tr.artistId = alb.artistId;
-
-          const stemKey = decodedUrl.replace(/\.(flac|wav)$/i, '').toLowerCase() || normalizeSearchText(tr.title);
-          const titleKey = `t:${normalizeSearchText(tr.title)}`;
-          const existingKey = dedupMap.has(stemKey) ? stemKey : (dedupMap.has(titleKey) ? titleKey : null);
-          if (!existingKey) {
-            dedupMap.set(stemKey, tr);
-            if (normalizeSearchText(tr.title)) dedupMap.set(titleKey, tr);
-          } else {
-            const prev = dedupMap.get(existingKey);
-            const prevTs = Number(prev.mtime) || 0;
-            const curTs = Number(tr.mtime) || 0;
-            const keepNew = (tr.source === 'original' && prev.source !== 'original') ||
-              (curTs > 0 && (prevTs === 0 || curTs < prevTs));
-            if (keepNew) {
-              dedupMap.set(stemKey, tr);
-              if (normalizeSearchText(tr.title)) dedupMap.set(titleKey, tr);
-            }
-          }
-        });
-        const uniqueTracks = [];
-        const seenTrackIds = new Set();
-        dedupMap.forEach(tr => {
-          if (tr && !seenTrackIds.has(tr.id)) {
-            seenTrackIds.add(tr.id);
-            uniqueTracks.push(tr);
-          }
-        });
-        alb.tracks = uniqueTracks;
-      });
-      // Deduplicate albums with the same composer + core title, keeping only the original (earliest/most original tracks)
-      const uniqueAlbumsMap = new Map();
-      validAlbums.forEach(alb => {
-        if (!alb.tracks || !alb.tracks.length) return;
-        const coreNorm = normalizeSearchText(stripLanguageAndYearTags(cleanDisplayAlbumName(alb.title, alb.artist)));
-        const artistNorm = normalizeSearchText(alb.artistId || alb.artist);
-        const albKey = coreNorm ? `${artistNorm}::${coreNorm}` : alb.id;
-        if (!uniqueAlbumsMap.has(albKey)) {
-          uniqueAlbumsMap.set(albKey, alb);
-        } else {
-          const prev = uniqueAlbumsMap.get(albKey);
-          const prevMinMtime = Math.min(...prev.tracks.map(t => Number(t.mtime) || Infinity));
-          const curMinMtime = Math.min(...alb.tracks.map(t => Number(t.mtime) || Infinity));
-          const isCurEarlier = Number.isFinite(curMinMtime) && (!Number.isFinite(prevMinMtime) || curMinMtime < prevMinMtime);
-          if (isCurEarlier || (alb.tracks.length > prev.tracks.length && curMinMtime === prevMinMtime)) {
-            uniqueAlbumsMap.set(albKey, alb);
-          }
-        }
-      });
-      return Array.from(uniqueAlbumsMap.values());
     }
 
     function loadAlbumsFromStorage() {
@@ -5971,11 +6008,9 @@
           if (pkt.targetId && pkt.targetId !== state.ltClientId) return;
           if (state.ltIsJoining) {
             completePendingJoin(true);
-            if (pkt.currentTrack && pkt.isPlaying) {
-              playTrackFromList([pkt.currentTrack], 0, true);
-              if (pkt.currentTime > 1) {
-                setTimeout(() => { activeAudio.currentTime = pkt.currentTime; }, 450);
-              }
+            if (pkt.currentTrack) {
+              const targetTime = getListenTogetherTargetTime(pkt.currentTime || 0, pkt.sentAt, Boolean(pkt.isPlaying));
+              applyRemoteListenTogetherPlayback(pkt.isPlaying ? 'play' : 'pause', pkt.currentTrack, targetTime);
             }
           }
           return;
@@ -6005,13 +6040,24 @@
         } else if (pkt.type === 'reaction') {
           spawnFloatingReaction(pkt.emoji);
         } else if (pkt.type === 'playback') {
-          if (pkt.track && pkt.action === 'play') {
-            playTrackFromList([pkt.track], 0, true);
-            if (pkt.time > 1) setTimeout(() => { activeAudio.currentTime = pkt.time; }, 450);
-          } else if (pkt.action === 'pause') {
-            if (!activeAudio.paused) togglePlayPause(true);
-          } else if (pkt.action === 'seek' && Number.isFinite(pkt.time)) {
-            activeAudio.currentTime = pkt.time;
+          const targetTime = getListenTogetherTargetTime(pkt.time || 0, pkt.sentAt, pkt.action === 'play');
+          applyRemoteListenTogetherPlayback(pkt.action, pkt.track, targetTime);
+        } else if (pkt.type === 'sync-tick') {
+          if (!state.ltIsHost && pkt.track) {
+            const targetTime = getListenTogetherTargetTime(pkt.time || 0, pkt.sentAt, Boolean(pkt.isPlaying));
+            const cur = getCurrentTrack();
+            if (!cur || cur.id !== pkt.track.id) {
+              applyRemoteListenTogetherPlayback(pkt.isPlaying ? 'play' : 'pause', pkt.track, targetTime);
+            } else {
+              if (pkt.isPlaying && activeAudio.paused) {
+                activeAudio.play().catch(() => {});
+              } else if (!pkt.isPlaying && !activeAudio.paused) {
+                activeAudio.pause();
+              }
+              if (Math.abs((activeAudio.currentTime || 0) - targetTime) > 0.45) {
+                seekActiveAudioSafely(targetTime);
+              }
+            }
           }
         }
       } catch (e) {}
@@ -6095,17 +6141,93 @@
       state.ltHeartbeatTimer = setInterval(() => {
         if (!state.ltRoomCode || state.ltIsJoining) return;
         publishListenTogetherPacket({ type: 'presence', isHost: state.ltIsHost });
-      }, 15000);
+        if (state.ltIsHost) {
+          const cur = getCurrentTrack();
+          if (cur) {
+            publishListenTogetherPacket({
+              type: 'sync-tick',
+              track: cur,
+              time: activeAudio ? (activeAudio.currentTime || 0) : 0,
+              isPlaying: Boolean(state.isPlaying && activeAudio && !activeAudio.paused),
+              sentAt: Date.now()
+            });
+          }
+        }
+      }, 3000);
+    }
+    function getListenTogetherTargetTime(baseTime, sentAt, isPlaying) {
+      const t = Number(baseTime) || 0;
+      if (!isPlaying || !sentAt) return Math.max(0, t);
+      const elapsedSec = Math.max(0, Math.min(30, (Date.now() - Number(sentAt)) / 1000));
+      return Math.max(0, t + elapsedSec);
+    }
+
+    function seekActiveAudioSafely(targetTime) {
+      const t = Math.max(0, Number(targetTime) || 0);
+      if (!activeAudio) return;
+      const doSeek = () => {
+        try {
+          if (Number.isFinite(activeAudio.duration) && activeAudio.duration > 0) {
+            activeAudio.currentTime = Math.min(t, Math.max(0, activeAudio.duration - 0.1));
+          } else {
+            activeAudio.currentTime = t;
+          }
+        } catch (e) {}
+      };
+      if (activeAudio.readyState >= 1) {
+        doSeek();
+      } else {
+        const onMeta = () => {
+          activeAudio.removeEventListener('loadedmetadata', onMeta);
+          doSeek();
+        };
+        activeAudio.addEventListener('loadedmetadata', onMeta);
+      }
+    }
+
+    function applyRemoteListenTogetherPlayback(action, track, targetTime = 0) {
+      if (action === 'play' && track) {
+        const cur = getCurrentTrack();
+        if (!cur || cur.id !== track.id) {
+          playTrackFromList([track], 0, true);
+        } else if (activeAudio.paused) {
+          activeAudio.play().catch(() => {});
+        }
+        seekActiveAudioSafely(targetTime);
+      } else if (action === 'pause') {
+        if (track && (!getCurrentTrack() || getCurrentTrack().id !== track.id)) {
+          playTrackFromList([track], 0, true);
+        }
+        if (!activeAudio.paused) {
+          activeAudio.pause();
+        }
+        seekActiveAudioSafely(targetTime);
+      } else if (action === 'seek' && Number.isFinite(targetTime)) {
+        seekActiveAudioSafely(targetTime);
+      }
+    }
+
+    function broadcastListenTogetherPlayback(action, track, time = 0) {
+      if (!state.ltRoomCode) return;
+      publishListenTogetherPacket({
+        type: 'playback',
+        senderName: state.ltDisplayName,
+        action,
+        track,
+        time: Number(time) || 0,
+        sentAt: Date.now()
+      });
     }
 
     function setJoinModalBusy(isBusy, errorMsg = '') {
       const btn = document.getElementById('lt-join-submit-btn');
       const err = document.getElementById('lt-join-error-msg');
+      const inp = document.getElementById('lt-join-code-input');
       if (btn) {
-        btn.disabled = isBusy;
-        btn.textContent = isBusy ? 'Checking...' : 'Join';
-        btn.classList.toggle('opacity-60', isBusy);
+        btn.disabled = Boolean(isBusy);
+        btn.textContent = isBusy ? 'Joining...' : 'Join';
       }
+      if (inp) inp.disabled = Boolean(isBusy);
       if (err) {
         if (errorMsg) {
           err.textContent = errorMsg;
@@ -6624,7 +6746,7 @@
             if (a.id === newAlb.id) return true;
             const aCore = normalizeSearchText(stripLanguageAndYearTags(cleanDisplayAlbumName(a.title, a.artist)));
             const aArt = normalizeSearchText(a.artistId || a.artist);
-            return Boolean(coreNorm && aCore === coreNorm && aArt === artistNorm);
+            return Boolean(coreNorm && aCore === coreNorm && aArt === artistNorm && areAlbumTracklistsMatching(a, newAlb));
           });
           if (idx === -1) {
             state.albums.push(newAlb);
@@ -6654,6 +6776,7 @@
           const batchAdded = counts.reduce((a, b) => a + b, 0);
           totalAdded += batchAdded;
           if (batchAdded > 0) {
+            state.albums = deduplicateAlbumsList(state.albums);
             saveAlbumsToStorage();
             renderSidebarLists();
             if (state.currentView === 'home' || state.currentView === 'all-albums' || state.currentView === 'artist') {
