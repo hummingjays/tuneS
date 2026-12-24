@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -1850,6 +1851,8 @@
       ltJoinRetryTimer: null,
       ltJoinVerifyTimeout: null,
       ltPartnerConnected: false,
+      ltPeersMap: {},
+      ltIsJoining: false,
       ltMessages: [],
       ltDisplayName: 'Listener',
       ltChatCollapsed: false,
@@ -5888,6 +5891,346 @@
       document.getElementById('lt-chat-room-badge').textContent = state.ltRoomCode || 'ROOM';
       document.getElementById('sidebar-lt-live-pill')?.classList.remove('hidden');
       document.getElementById('header-lt-dot')?.classList.replace('bg-[#FA243C]', 'bg-emerald-400');
+      updateListenTogetherPeerStatusUI();
+    }
+
+    function updateListenTogetherPeerStatusUI() {
+      const statusEl = document.getElementById('lt-chat-peer-status');
+      if (!statusEl) return;
+      const peerNames = Object.values(state.ltPeersMap || {}).map(p => p.name).filter(Boolean);
+      if (!peerNames.length) {
+        statusEl.textContent = state.ltIsHost ? 'Waiting for friends to join...' : 'Connected to room';
+      } else {
+        const total = peerNames.length + 1;
+        statusEl.textContent = `${total} in room • ${peerNames.join(', ')}`;
+      }
+    }
+
+    function toggleListenTogetherChatCollapse() {
+      state.ltChatCollapsed = !state.ltChatCollapsed;
+      document.getElementById('lt-chat-body')?.classList.toggle('hidden', state.ltChatCollapsed);
+      document.getElementById('lt-chat-chevron')?.classList.toggle('rotate-180', state.ltChatCollapsed);
+    }
+
+    function expandListenTogetherChat() {
+      state.ltChatCollapsed = false;
+      document.getElementById('lt-chat-body')?.classList.remove('hidden');
+      document.getElementById('lt-chat-chevron')?.classList.remove('rotate-180');
+      showListenTogetherDock();
+    }
+
+    function publishListenTogetherPacket(packet) {
+      if (!state.ltTopic) return;
+      packet.msgId = 'm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 9);
+      packet.senderId = state.ltClientId;
+      packet.senderName = state.ltDisplayName || 'Listener';
+      packet.roomCode = state.ltRoomCode;
+      state.ltSeenMsgIds.add(packet.msgId);
+      const raw = JSON.stringify(packet);
+      state.ltMqttClients.forEach(c => {
+        try { if (c && c.connected) c.publish(state.ltTopic, raw); } catch (e) {}
+      });
+      if (state.ltBroadcastChannel) {
+        try { state.ltBroadcastChannel.postMessage(raw); } catch (e) {}
+      }
+    }
+
+    function handleIncomingListenTogetherPacket(rawStr) {
+      try {
+        const pkt = typeof rawStr === 'string' ? JSON.parse(rawStr) : rawStr;
+        if (!pkt || pkt.senderId === state.ltClientId || state.ltSeenMsgIds.has(pkt.msgId)) return;
+        state.ltSeenMsgIds.add(pkt.msgId);
+
+        const peerId = pkt.senderId || 'peer';
+        const peerName = pkt.senderName || 'Partner';
+        const isNewPeer = !state.ltPeersMap[peerId];
+        state.ltPeersMap[peerId] = { name: peerName, lastSeen: Date.now(), isHost: Boolean(pkt.isHost) };
+        updateListenTogetherPeerStatusUI();
+
+        // If we are currently verifying a join request, any response (room-ack / presence / chat / playback) confirms the room exists
+        if (state.ltIsJoining) {
+          completePendingJoin(true);
+        }
+
+        if (pkt.type === 'join-probe') {
+          // Only active members (host or already-joined peers) reply so bogus room codes fail verification
+          if (!state.ltIsJoining && state.ltRoomCode) {
+            publishListenTogetherPacket({
+              type: 'room-ack',
+              targetId: pkt.senderId,
+              isHost: state.ltIsHost,
+              currentTrack: getCurrentTrack(),
+              currentTime: activeAudio ? (activeAudio.currentTime || 0) : 0,
+              isPlaying: state.isPlaying
+            });
+          }
+          return;
+        }
+
+        if (pkt.type === 'room-ack') {
+          if (pkt.targetId && pkt.targetId !== state.ltClientId) return;
+          if (state.ltIsJoining) {
+            completePendingJoin(true);
+            if (pkt.currentTrack && pkt.isPlaying) {
+              playTrackFromList([pkt.currentTrack], 0, true);
+              if (pkt.currentTime > 1) {
+                setTimeout(() => { activeAudio.currentTime = pkt.currentTime; }, 450);
+              }
+            }
+          }
+          return;
+        }
+
+        if (pkt.type === 'join') {
+          if (isNewPeer && !state.ltIsJoining) {
+            appendListenTogetherChat('System', `${peerName} joined the room`, false, true);
+          }
+          // Reply with presence so the joiner sees all members in the group chat
+          publishListenTogetherPacket({ type: 'presence', isHost: state.ltIsHost });
+          return;
+        }
+
+        if (pkt.type === 'leave') {
+          if (state.ltPeersMap[peerId]) {
+            const leftName = state.ltPeersMap[peerId].name;
+            delete state.ltPeersMap[peerId];
+            updateListenTogetherPeerStatusUI();
+            appendListenTogetherChat('System', `${leftName} left the room`, false, true);
+          }
+          return;
+        }
+
+        if (pkt.type === 'chat') {
+          appendListenTogetherChat(peerName, pkt.text, false, false);
+        } else if (pkt.type === 'reaction') {
+          spawnFloatingReaction(pkt.emoji);
+        } else if (pkt.type === 'playback') {
+          if (pkt.track && pkt.action === 'play') {
+            playTrackFromList([pkt.track], 0, true);
+            if (pkt.time > 1) setTimeout(() => { activeAudio.currentTime = pkt.time; }, 450);
+          } else if (pkt.action === 'pause') {
+            if (!activeAudio.paused) togglePlayPause(true);
+          } else if (pkt.action === 'seek' && Number.isFinite(pkt.time)) {
+            activeAudio.currentTime = pkt.time;
+          }
+        }
+      } catch (e) {}
+    }
+
+    function teardownListenTogetherTransports() {
+      if (state.ltJoinVerifyTimeout) {
+        clearTimeout(state.ltJoinVerifyTimeout);
+        state.ltJoinVerifyTimeout = null;
+      }
+      if (state.ltJoinRetryTimer) {
+        clearInterval(state.ltJoinRetryTimer);
+        state.ltJoinRetryTimer = null;
+      }
+      if (state.ltHeartbeatTimer) {
+        clearInterval(state.ltHeartbeatTimer);
+        state.ltHeartbeatTimer = null;
+      }
+      state.ltMqttClients.forEach(c => { try { c.end(true); } catch (e) {} });
+      state.ltMqttClients = [];
+      if (state.ltBroadcastChannel) {
+        try { state.ltBroadcastChannel.close(); } catch (e) {}
+        state.ltBroadcastChannel = null;
+      }
+    }
+
+    function connectListenTogetherMqtt(roomCode, onConnected) {
+      teardownListenTogetherTransports();
+      state.ltClientId = 'cli_' + Math.random().toString(36).slice(2, 10);
+      state.ltTopic = `tunes-lossless/lt/${roomCode}`;
+      state.ltSeenMsgIds = new Set();
+      state.ltPeersMap = {};
+
+      // Instant same-browser / multi-tab group chat support
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          state.ltBroadcastChannel = new BroadcastChannel(state.ltTopic);
+          state.ltBroadcastChannel.onmessage = (ev) => handleIncomingListenTogetherPacket(ev.data);
+        } catch (e) {}
+      }
+
+      let connectedFired = false;
+      const fireConnected = () => {
+        if (connectedFired) return;
+        connectedFired = true;
+        if (typeof onConnected === 'function') onConnected();
+      };
+
+      // Redundant public WSS MQTT brokers for reliable cross-device group chat
+      const brokers = [
+        'wss://broker.emqx.io:8084/mqtt',
+        'wss://broker.hivemq.com:8884/mqtt'
+      ];
+
+      if (typeof mqtt !== 'undefined') {
+        brokers.forEach(url => {
+          try {
+            const client = mqtt.connect(url, { reconnectPeriod: 3000, connectTimeout: 6000 });
+            client.on('connect', () => {
+              client.subscribe(state.ltTopic, () => {
+                fireConnected();
+              });
+            });
+            client.on('message', (_, payload) => handleIncomingListenTogetherPacket(payload.toString()));
+            state.ltMqttClients.push(client);
+          } catch (e) {}
+        });
+      }
+
+      // Fallback timer so BroadcastChannel-only environments still trigger immediately
+      setTimeout(() => fireConnected(), 350);
+    }
+
+    function startListenTogetherHeartbeat() {
+      if (state.ltHeartbeatTimer) clearInterval(state.ltHeartbeatTimer);
+      state.ltHeartbeatTimer = setInterval(() => {
+        if (!state.ltRoomCode || state.ltIsJoining) return;
+        publishListenTogetherPacket({ type: 'presence', isHost: state.ltIsHost });
+      }, 15000);
+    }
+
+    function setJoinModalBusy(isBusy, errorMsg = '') {
+      const btn = document.getElementById('lt-join-submit-btn');
+      const err = document.getElementById('lt-join-error-msg');
+      if (btn) {
+        btn.disabled = isBusy;
+        btn.textContent = isBusy ? 'Checking...' : 'Join';
+        btn.classList.toggle('opacity-60', isBusy);
+      }
+      if (err) {
+        if (errorMsg) {
+          err.textContent = errorMsg;
+          err.classList.remove('hidden');
+        } else {
+          err.textContent = '';
+          err.classList.add('hidden');
+        }
+      }
+    }
+
+    function completePendingJoin(success) {
+      if (!state.ltIsJoining) return;
+      state.ltIsJoining = false;
+      if (state.ltJoinVerifyTimeout) {
+        clearTimeout(state.ltJoinVerifyTimeout);
+        state.ltJoinVerifyTimeout = null;
+      }
+      if (state.ltJoinRetryTimer) {
+        clearInterval(state.ltJoinRetryTimer);
+        state.ltJoinRetryTimer = null;
+      }
+
+      if (success) {
+        setJoinModalBusy(false, '');
+        closeListenTogetherModal();
+        const box = document.getElementById('lt-chat-messages');
+        if (box) box.innerHTML = '';
+        state.ltMessages = [];
+        showListenTogetherDock();
+        startListenTogetherHeartbeat();
+        publishListenTogetherPacket({ type: 'join', isHost: false });
+        appendListenTogetherChat('System', `Joined room ${state.ltRoomCode}`, false, true);
+        showToast(`Joined ${state.ltRoomCode}`);
+      } else {
+        teardownListenTogetherTransports();
+        state.ltRoomCode = null;
+        state.ltIsHost = false;
+        state.ltPeersMap = {};
+        setJoinModalBusy(false, 'Room not found. Please check the code and try again.');
+        showToast('Invalid room code — check and try again');
+      }
+    }
+
+    function hostListenTogetherRoom() {
+      const nameVal = (document.getElementById('lt-display-name-input')?.value || '').trim();
+      if (nameVal) state.ltDisplayName = nameVal;
+      state.ltIsJoining = false;
+      state.ltRoomCode = 'TUNES-' + Math.floor(1000 + Math.random() * 9000);
+      state.ltIsHost = true;
+      setJoinModalBusy(false, '');
+      const box = document.getElementById('lt-chat-messages');
+      if (box) box.innerHTML = '';
+      state.ltMessages = [];
+
+      connectListenTogetherMqtt(state.ltRoomCode, () => {
+        publishListenTogetherPacket({ type: 'presence', isHost: true });
+      });
+      startListenTogetherHeartbeat();
+      closeListenTogetherModal();
+      showListenTogetherDock();
+      appendListenTogetherChat('System', `Room ${state.ltRoomCode} created. Share the Invite link!`, false, true);
+      showToast(`Room ${state.ltRoomCode} started`);
+    }
+
+    function joinListenTogetherRoomFromInput() {
+      if (state.ltIsJoining) return;
+      const code = (document.getElementById('lt-join-code-input')?.value || '').trim().toUpperCase();
+      if (!code || !/^TUNES-\d{4}$/.test(code)) {
+        setJoinModalBusy(false, 'Please check the room code (e.g. TUNES-4829) and try again.');
+        return;
+      }
+      const nameVal = (document.getElementById('lt-display-name-input')?.value || '').trim();
+      if (nameVal) state.ltDisplayName = nameVal;
+
+      state.ltRoomCode = code;
+      state.ltIsHost = false;
+      state.ltIsJoining = true;
+      setJoinModalBusy(true, '');
+
+      connectListenTogetherMqtt(code, () => {
+        if (!state.ltIsJoining) return;
+        publishListenTogetherPacket({ type: 'join-probe', isHost: false });
+      });
+
+      // Retry probe every 1.2s while waiting for host/peer ack
+      state.ltJoinRetryTimer = setInterval(() => {
+        if (!state.ltIsJoining) {
+          clearInterval(state.ltJoinRetryTimer);
+          state.ltJoinRetryTimer = null;
+          return;
+        }
+        publishListenTogetherPacket({ type: 'join-probe', isHost: false });
+      }, 1200);
+
+      // Fail verification if no active host/member responds within 5 seconds
+      state.ltJoinVerifyTimeout = setTimeout(() => {
+        if (state.ltIsJoining) {
+          completePendingJoin(false);
+        }
+      }, 5000);
+    }
+
+    function leaveListenTogetherRoom() {
+      if (state.ltRoomCode && !state.ltIsJoining) {
+        publishListenTogetherPacket({ type: 'leave' });
+      }
+      state.ltIsJoining = false;
+      teardownListenTogetherTransports();
+      state.ltRoomCode = null;
+      state.ltIsHost = false;
+      state.ltPeersMap = {};
+      state.ltMessages = [];
+      setJoinModalBusy(false, '');
+      const box = document.getElementById('lt-chat-messages');
+      if (box) box.innerHTML = '';
+      document.getElementById('listen-together-chat-dock')?.classList.add('hidden');
+      document.getElementById('listen-together-chat-dock')?.classList.remove('flex');
+      document.getElementById('sidebar-lt-live-pill')?.classList.add('hidden');
+      document.getElementById('header-lt-dot')?.classList.replace('bg-emerald-400', 'bg-[#FA243C]');
+      showToast('Left Listen Together room');
+    }
+
+    function sendListenTogetherMessage() {
+      const inp = document.getElementById('lt-chat-input');
+      const text = (inp?.value || '').trim();
+      if (!text || !state.ltRoomCode) return;
+      inp.value = '';
+      appendListenTogetherChat(state.ltDisplayName || 'You', text, true, false);
+      publishListenTogetherPacket({ type: 'chat', text });
     }
 
     function toggleListenTogetherChatCollapse() {
