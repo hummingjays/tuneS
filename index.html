@@ -5918,8 +5918,7 @@
       document.getElementById('lt-chat-chevron')?.classList.remove('rotate-180');
       showListenTogetherDock();
     }
-
-    function publishListenTogetherPacket(packet) {
+    function publishListenTogetherPacket(packet, opts = {}) {
       if (!state.ltTopic) return;
       packet.msgId = 'm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 9);
       packet.senderId = state.ltClientId;
@@ -5927,8 +5926,9 @@
       packet.roomCode = state.ltRoomCode;
       state.ltSeenMsgIds.add(packet.msgId);
       const raw = JSON.stringify(packet);
+      const pubOpts = opts.retain ? { retain: true } : undefined;
       state.ltMqttClients.forEach(c => {
-        try { if (c && c.connected) c.publish(state.ltTopic, raw); } catch (e) {}
+        try { if (c && c.connected) c.publish(state.ltTopic, raw, pubOpts); } catch (e) {}
       });
       if (state.ltBroadcastChannel) {
         try { state.ltBroadcastChannel.postMessage(raw); } catch (e) {}
@@ -6063,16 +6063,21 @@
       // Redundant public WSS MQTT brokers for reliable cross-device group chat
       const brokers = [
         'wss://broker.emqx.io:8084/mqtt',
-        'wss://broker.hivemq.com:8884/mqtt'
+        'wss://broker.hivemq.com:8884/mqtt',
+        'wss://test.mosquitto.org:8081'
       ];
 
       if (typeof mqtt !== 'undefined') {
         brokers.forEach(url => {
           try {
-            const client = mqtt.connect(url, { reconnectPeriod: 3000, connectTimeout: 6000 });
+            const client = mqtt.connect(url, { reconnectPeriod: 2500, connectTimeout: 8000 });
             client.on('connect', () => {
               client.subscribe(state.ltTopic, () => {
                 fireConnected();
+                // If host, publish a retained presence packet so new joiners discover the room instantly
+                if (state.ltIsHost && !state.ltIsJoining && state.ltRoomCode) {
+                  publishListenTogetherPacket({ type: 'presence', isHost: true }, { retain: true });
+                }
               });
             });
             client.on('message', (_, payload) => handleIncomingListenTogetherPacket(payload.toString()));
@@ -6157,7 +6162,7 @@
       state.ltMessages = [];
 
       connectListenTogetherMqtt(state.ltRoomCode, () => {
-        publishListenTogetherPacket({ type: 'presence', isHost: true });
+        publishListenTogetherPacket({ type: 'presence', isHost: true }, { retain: true });
       });
       startListenTogetherHeartbeat();
       closeListenTogetherModal();
@@ -6186,7 +6191,7 @@
         publishListenTogetherPacket({ type: 'join-probe', isHost: false });
       });
 
-      // Retry probe every 1.2s while waiting for host/peer ack
+      // Retry probe every 800ms while waiting for host/peer ack or retained presence
       state.ltJoinRetryTimer = setInterval(() => {
         if (!state.ltIsJoining) {
           clearInterval(state.ltJoinRetryTimer);
@@ -6194,18 +6199,24 @@
           return;
         }
         publishListenTogetherPacket({ type: 'join-probe', isHost: false });
-      }, 1200);
+      }, 800);
 
-      // Fail verification if no active host/member responds within 5 seconds
+      // Fail verification if no active host/member responds within 12 seconds
       state.ltJoinVerifyTimeout = setTimeout(() => {
         if (state.ltIsJoining) {
           completePendingJoin(false);
         }
-      }, 5000);
+      }, 12000);
     }
 
     function leaveListenTogetherRoom() {
       if (state.ltRoomCode && !state.ltIsJoining) {
+        if (state.ltIsHost) {
+          // Clear retained presence on the broker so closed rooms are rejected
+          state.ltMqttClients.forEach(c => {
+            try { if (c && c.connected && state.ltTopic) c.publish(state.ltTopic, '', { retain: true }); } catch (e) {}
+          });
+        }
         publishListenTogetherPacket({ type: 'leave' });
       }
       state.ltIsJoining = false;
