@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -1857,7 +1858,8 @@
       ltChatCollapsed: false,
       ltLastSyncTs: 0,
       ltRemoteTrackData: null,
-      ltPendingRemotePlayback: null
+      ltPendingRemotePlayback: null,
+      ltClockOffsetMs: 0
     };
 
     const audioPrimary = document.getElementById('bg-audio-engine');
@@ -5977,6 +5979,16 @@
         if (!pkt || pkt.senderId === state.ltClientId || state.ltSeenMsgIds.has(pkt.msgId)) return;
         state.ltSeenMsgIds.add(pkt.msgId);
 
+        // Estimate clock offset between this device and the host so playback timestamps align accurately
+        if (pkt.sentAt && pkt.isHost) {
+          const sampleOffset = Number(pkt.sentAt) - Date.now();
+          if (Math.abs(sampleOffset) < 600000) {
+            state.ltClockOffsetMs = state.ltClockOffsetMs
+              ? (state.ltClockOffsetMs * 0.7 + sampleOffset * 0.3)
+              : sampleOffset;
+          }
+        }
+
         const peerId = pkt.senderId || 'peer';
         const peerName = pkt.senderName || 'Partner';
         const isNewPeer = !state.ltPeersMap[peerId];
@@ -5997,7 +6009,8 @@
               isHost: state.ltIsHost,
               currentTrack: getCurrentTrack(),
               currentTime: activeAudio ? (activeAudio.currentTime || 0) : 0,
-              isPlaying: state.isPlaying
+              isPlaying: state.isPlaying,
+              sentAt: Date.now()
             });
           }
           return;
@@ -6053,7 +6066,8 @@
               } else if (!pkt.isPlaying && !activeAudio.paused) {
                 activeAudio.pause();
               }
-              if (Math.abs((activeAudio.currentTime || 0) - targetTime) > 0.45) {
+              const drift = Math.abs((activeAudio.currentTime || 0) - targetTime);
+              if (drift > 0.25) {
                 seekActiveAudioSafely(targetTime);
               }
             }
@@ -6145,6 +6159,7 @@
           if (cur) {
             publishListenTogetherPacket({
               type: 'sync-tick',
+              isHost: true,
               track: cur,
               time: activeAudio ? (activeAudio.currentTime || 0) : 0,
               isPlaying: Boolean(state.isPlaying && activeAudio && !activeAudio.paused),
@@ -6152,12 +6167,13 @@
             });
           }
         }
-      }, 3000);
+      }, 1500);
     }
     function getListenTogetherTargetTime(baseTime, sentAt, isPlaying) {
       const t = Number(baseTime) || 0;
       if (!isPlaying || !sentAt) return Math.max(0, t);
-      const elapsedSec = Math.max(0, Math.min(30, (Date.now() - Number(sentAt)) / 1000));
+      const estimatedHostNow = Date.now() + (state.ltClockOffsetMs || 0);
+      const elapsedSec = Math.max(0, Math.min(30, (estimatedHostNow - Number(sentAt)) / 1000));
       return Math.max(0, t + elapsedSec);
     }
 
@@ -6176,11 +6192,13 @@
       if (activeAudio.readyState >= 1) {
         doSeek();
       } else {
-        const onMeta = () => {
-          activeAudio.removeEventListener('loadedmetadata', onMeta);
+        const onReady = () => {
+          activeAudio.removeEventListener('loadedmetadata', onReady);
+          activeAudio.removeEventListener('canplay', onReady);
           doSeek();
         };
-        activeAudio.addEventListener('loadedmetadata', onMeta);
+        activeAudio.addEventListener('loadedmetadata', onReady);
+        activeAudio.addEventListener('canplay', onReady);
       }
     }
 
@@ -6210,6 +6228,7 @@
       if (!state.ltRoomCode) return;
       publishListenTogetherPacket({
         type: 'playback',
+        isHost: state.ltIsHost,
         senderName: state.ltDisplayName,
         action,
         track,
