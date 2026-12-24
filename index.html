@@ -5934,6 +5934,13 @@
     function updateListenTogetherPeerStatusUI() {
       const statusEl = document.getElementById('lt-chat-peer-status');
       if (!statusEl) return;
+      const now = Date.now();
+      // Prune peers that haven't sent a heartbeat recently
+      Object.keys(state.ltPeersMap || {}).forEach(id => {
+        if (id === state.ltClientId || now - (state.ltPeersMap[id].lastSeen || 0) > 6500) {
+          delete state.ltPeersMap[id];
+        }
+      });
       const peerNames = Object.values(state.ltPeersMap || {}).map(p => p.name).filter(Boolean);
       if (!peerNames.length) {
         statusEl.textContent = state.ltIsHost ? 'Waiting for friends to join...' : 'Connected to room';
@@ -6088,17 +6095,31 @@
         clearInterval(state.ltHeartbeatTimer);
         state.ltHeartbeatTimer = null;
       }
-      state.ltMqttClients.forEach(c => { try { c.end(true); } catch (e) {} });
-      state.ltMqttClients = [];
+      if (Array.isArray(state.ltMqttClients)) {
+        state.ltMqttClients.forEach(c => {
+          try { if (c) c.end(true); } catch (e) {}
+        });
+        state.ltMqttClients = [];
+      }
       if (state.ltBroadcastChannel) {
         try { state.ltBroadcastChannel.close(); } catch (e) {}
         state.ltBroadcastChannel = null;
       }
     }
 
+    function getOrCreatePersistentClientId() {
+      const key = 'tunes_lt_client_id_v1';
+      let id = safeStorageGet(key, '');
+      if (!id) {
+        id = 'cli_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+        safeStorageSet(key, id);
+      }
+      return id;
+    }
+
     function connectListenTogetherMqtt(roomCode, onConnected) {
       teardownListenTogetherTransports();
-      state.ltClientId = 'cli_' + Math.random().toString(36).slice(2, 10);
+      state.ltClientId = getOrCreatePersistentClientId();
       state.ltTopic = `tunes-lossless/lt/${roomCode}`;
       state.ltSeenMsgIds = new Set();
       state.ltPeersMap = {};
@@ -6152,6 +6173,7 @@
       if (state.ltHeartbeatTimer) clearInterval(state.ltHeartbeatTimer);
       state.ltHeartbeatTimer = setInterval(() => {
         if (!state.ltRoomCode || state.ltIsJoining) return;
+        updateListenTogetherPeerStatusUI();
         publishListenTogetherPacket({ type: 'presence', isHost: state.ltIsHost });
         if (state.ltIsHost) {
           const cur = getCurrentTrack();
