@@ -2226,14 +2226,19 @@
     }
     function getCanonicalAlbumDedupKey(alb) {
       if (!alb) return '';
-      const coreNorm = normalizeSearchText(stripLanguageAndYearTags(cleanDisplayAlbumName(alb.title, alb.artist)));
+      const stripped = stripLanguageAndYearTags(cleanDisplayAlbumName(alb.title, alb.artist))
+        .replace(/[\(\[]\s*(?:collector'?s?\s*edition|deluxe\s*edition|special\s*edition|limited\s*edition|anniversary\s*edition|remastered|reissue|cd\s*\d*|disc\s*\d*|vol\.?\s*\d*)\s*[\)\]]/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      const coreNorm = normalizeSearchText(stripped);
       const artistNorm = normalizeSearchText(alb.artistId || alb.artist);
       return coreNorm ? `${artistNorm}::${coreNorm}` : String(alb.id || '');
     }
 
     function areAlbumTracklistsMatching(albA, albB) {
-      const tracksA = (albA?.tracks || []).map(t => normalizeSearchText(t.title)).filter(Boolean);
-      const tracksB = (albB?.tracks || []).map(t => normalizeSearchText(t.title)).filter(Boolean);
+      const cleanTrackKey = t => normalizeSearchText(cleanSongTitleForLookup(t?.title || ''));
+      const tracksA = (albA?.tracks || []).map(cleanTrackKey).filter(Boolean);
+      const tracksB = (albB?.tracks || []).map(cleanTrackKey).filter(Boolean);
       if (!tracksA.length || !tracksB.length) return false;
       const setA = new Set(tracksA);
       const setB = new Set(tracksB);
@@ -2242,8 +2247,8 @@
         if (setB.has(t)) overlap++;
       });
       const minUnique = Math.min(setA.size, setB.size);
-      // Consider them the same album only if at least 80% of the smaller tracklist matches
-      return minUnique > 0 && (overlap / minUnique) >= 0.8;
+      // Consider them the same album if at least 75% of the smaller tracklist matches
+      return minUnique > 0 && (overlap / minUnique) >= 0.75;
     }
 
     function deduplicateAlbumsList(albums) {
@@ -6873,6 +6878,7 @@
       loadLastPlayedTrack();
       loadPlaylistsFromStorage();
       loadAlbumsFromStorage();
+      state.albums = deduplicateAlbumsList(state.albums);
 
       updateAdminUI();
       checkDeviceUnlockStatus();
